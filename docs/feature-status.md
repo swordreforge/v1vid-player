@@ -490,7 +490,7 @@
   ID3v2 tag, strict ALAC MP4/M4A 16/24-bit 1–8 channels with packet/declared-count checks
   and sequential spans, strict CAF LPCM 16/24/32-bit integer and float32/64 little/big
   endian plus CAF ALAC low-level decoding with bounded chunk/pakt/chan/kuki validation,
-  WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
+  WAV/RF64/BW64/Wave64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
   and IEEE float32/64 1–8 channels, AIFF/AIFF-C big/little-endian integer 16/24/32-bit
   and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
   never downmixed, lossless 16/24/32-bit integer (including shifted/large-int32 profiles)
@@ -500,7 +500,7 @@
   spectral inference), and 16/24-bit
   mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
-  WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
+  WAV/RF64/Wave64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
   algorithm updates remain pending), native DSD read-only bitstream support for
   DSF/DSDIFF raw/DST (DSD64–1024; DSF channel types 1–7 up to 6 channels, raw DSDIFF
   1–8 channels, DST 1–6 channels; exact 1-bit spans, DST via low-level decoder with
@@ -545,7 +545,7 @@
   a full/quick mode toggle (quick samples at most 12 × 4 s ranges with coverage/range/silence
   metadata and `complete=false`; quick FLAC/WavPack/APE use span seeks, with FLAC skipping
   whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs; ALAC decodes
-  sequentially to the span end without a full-stream checksum; WAV/RF64/AIFF seek directly;
+  sequentially to the span end without a full-stream checksum; WAV/RF64/Wave64/AIFF seek directly;
   lossy formats decode sequentially to keep codec state exact and stop at
   the span end; lossy quick mode decodes one first-to-last sampled-range envelope and
   collects only sampled ranges in memory before the equivalent RMS/PSD passes; DSD quick

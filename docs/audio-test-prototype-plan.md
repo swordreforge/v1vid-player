@@ -128,8 +128,8 @@
   同步安全长度校验并通过偏移媒体源跳过，供解码与 seek 使用）、严格 ALAC（MP4/M4A，Symphonia
   ISO/MP4 demux + 低层 ALAC 解码器，16/24-bit 1–8 声道、magic cookie/帧数/包时长核对，无流校验和，
   span 顺序解码）、严格 WAV PCM 变体
-  （RIFF/RF64·BW64+ds64、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit 整数与 float32/64，非有限
-  浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
+  （RIFF/RF64·BW64+ds64、Wave64 GUID/24B chunk、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit
+  整数与 float32/64，非有限浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
   校验）、严格 CAF（LPCM 16/24/32-bit 整数与 float32/64 大/小端，或 ALAC 低层解码；有界
   CAF chunk/desc/pakt/chan/kuki/info 校验与首块 desc 要求）；FLAC/ALAC/WAV/AIFF/WavPack/CAF
   支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数含 shifted/int32 配置与 32-bit 浮点，标准及受支持
@@ -191,7 +191,7 @@
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
   `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
   合并重叠区间、分段 span 读取（FLAC/WavPack/APE `SeekSpan`，FLAC 不校验全文件 MD5、
-  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/AIFF 直接 seek；有损 quick 单次解码首尾抽样
+  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/Wave64/AIFF 直接 seek；有损 quick 单次解码首尾抽样
   包络并只收集抽样区间（在内存做 RMS/PSD 两遍，避免每段从头重解码）；DSD 仅校验覆盖位流
   范围且不输出频域证据）、输出
   采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告

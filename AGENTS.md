@@ -168,8 +168,8 @@ must-follow rules and pointers.
   frame checks, contiguous timestamps and exact packet duration, integer samples
   shifted from left-aligned 32-bit; ALAC has no stream checksum and `SeekSpan`/quick
   decode sequentially from the start before slicing the span), strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
-  `WAVE_FORMAT_EXTENSIBLE`, integer 16/24/32-bit and IEEE float32/64 with NaN/Inf
-  rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
+  Wave64 16-byte GUID/24-byte chunk headers, `WAVE_FORMAT_EXTENSIBLE`, integer
+  16/24/32-bit and IEEE float32/64 with NaN/Inf rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
   little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count),
   FLAC/ALAC/WAV/AIFF/WavPack/CAF allow 1–8 channels and analyze every source channel
   per-channel (no downmix; `downmixed_from_channels` stays for lossy Opus), strict
@@ -192,7 +192,7 @@ must-follow rules and pointers.
   validation in `tags.rs`), strict lossless sample-rate whitelist up to 768 kHz
   (`SUPPORTED_SAMPLE_RATES` adds 352.8/384/705.6/768 kHz; FLAC frame headers/Symphonia
   cap at 655350 Hz so FLAC supports 352.8/384 but rejects 705.6/768 as unsupported rate;
-  WAV/RF64/AIFF/WavPack/APE support all four; lossy stays <=192 kHz; high-rate evidence
+  WAV/RF64/Wave64/AIFF/WavPack/APE support all four; lossy stays <=192 kHz; high-rate evidence
   algorithm updates—80 kHz cliff cap, `STANDARD_RATES`, NFFT cap/calibration—remain
   pending), native DSD read-only bitstream support (`dsd.rs`: strict DSF
   and DSDIFF raw/DST parsing with bounded headers/chunks, exact 92-byte DSF header/fmt/data
@@ -220,7 +220,7 @@ must-follow rules and pointers.
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. CUE spans default to full-file verification
   (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs, APE all-frame
-  CRCs; ALAC, WAV/RF64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
+  CRCs; ALAC, WAV/RF64/Wave64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
   structure/bitstream and all DST frames while `SeekSpan` stops at the span end); explicit
   `SeekSpan` seeks and stops at the span end with frame/block CRC
   and exact span-frame checks but no full-file MD5 or out-of-span corruption check
@@ -253,7 +253,7 @@ must-follow rules and pointers.
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
   metadata, `complete=false`; quick FLAC/WavPack/APE use span seeks with only
-  covered-block/frame verification (WAV/RF64/AIFF seek directly; ALAC and lossy decode
+  covered-block/frame verification (WAV/RF64/Wave64/AIFF seek directly; ALAC and lossy decode
   sequentially; DSD only validates covered bitstream ranges and reports no spectral
   evidence), unsupported formats are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with

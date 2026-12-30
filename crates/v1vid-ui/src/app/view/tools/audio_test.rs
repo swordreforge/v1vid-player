@@ -1545,7 +1545,7 @@ impl App {
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
                     "unsupported_container" => {
-                        "当前支持原生 FLAC / ALAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack（含 DSD）·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
+                        "当前支持原生 FLAC / ALAC / WAV·RF64·Wave64·AIFF PCM 或浮点 / 无损 WavPack（含 DSD）·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
                     }
                     "unsupported_codec" => "不支持的音频编码或 DSD 压缩方式，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",

@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、RF64/BW64/Wave64 播放/扫描、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）与多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
+状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、RF64/BW64/Wave64 播放/扫描/严格层、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）与多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -24,7 +24,7 @@
 |---|---|---|---|
 | FLAC | Symphonia，16/24/32-bit；多声道按布局下混 stereo | 16/24/32-bit 整数、1–8 声道逐声道，352.8/384 kHz | 无 |
 | ALAC（M4A/MP4） | Symphonia ALAC；多声道按布局下混 stereo；扫描记 `ALAC`/`AAC` | 16/24-bit、1–8 声道逐声道，顺序 span/quick | 无 |
-| WAV / RF64 / BW64 / Wave64 | Symphonia WAV（RIFF）；`decode/wave.rs` 播放 RF64/BW64/Wave64 PCM/float（多声道按布局下混 stereo）；扫描含 `wav`/`rf64`/`bw64`/`w64` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64（严格层）；W64 严格层未接 | 播放/扫描已完成；W64 严格只读层未做 |
+| WAV / RF64 / BW64 / Wave64 | Symphonia WAV（RIFF）；`decode/wave.rs` 播放 RF64/BW64/Wave64 PCM/float（多声道按布局下混 stereo）；扫描含 `wav`/`rf64`/`bw64`/`w64` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64+ds64 与 Wave64（严格只读层） | 无 |
 | AIFF / AIFF-C | Symphonia AIFF/AIFC（≤3.0 下混 stereo，>3 声道拒绝）；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64、1–8 声道逐声道 | `.aifc` 扩展名扫描；播放 >3 声道无标准布局 |
 | WavPack | 16/24/32-bit 整数/float；多声道 PCM/DSD set 按首成员 `0x0D` speaker mask 布局下混 stereo，无可用/精确 mask 明确拒绝；DSD64–1024（`0x0E` 块解码，PCM 经共享抽取到 176.4 kHz，多声道下混 stereo，native/DoP 输出 MSB-first `DSD_U32_BE` 且仅 mono/stereo，每声道字节数为 4 倍数）；hybrid 拒绝 | 16/24/32-bit 整数（含 shifted/int32 profile）、32-bit 浮点、1–8 声道逐声道，按 set 分组并校验 `0x0D` 声道数/掩码；DSD 1–8 声道（DSD64–1024，逐块 CRC、逐声道位流、精确 1-bit span、无频域推断），`DsdCompression::WavPack`；拒绝 hybrid | 无（raw/native/DoP 多声道不支持） |
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
@@ -156,6 +156,13 @@ raw/native/DoP 直通仍仅 mono/stereo。严格只读层复用多 set 分组与
 经外部 `wavpack` 5.9.0 生成，`wvunpack -r` 校验；测试与同源 DSF 逐位流和 PCM 下混对齐，
 同时保留 `dsd64_mc4.wv` 为部分 mask 播放拒绝与严格逐声道有效用例）及坏夹具/语料。
 
+P1 后续（2026-12-30）：已完成 **Wave64 严格只读层**（`ContainerKind::Wave64`）。严格层按
+Wave64 GUID 头（40 字节）与 24 字节 chunk 头/8 字节对齐解析，有界读取 `fmt`/`data` 及未知
+chunk，验证声明大小与文件长度、chunk 边界、重复/缺失块、数据块 block align；复用 WAVE
+`WAVE_FORMAT_EXTENSIBLE`/PCM 整数 16/24/32-bit/浮点 32/64 解码与逐声道证据，支持直接
+帧级 seek/span 与 FullFile/SeekSpan/quick 同路径报告（无容器校验和）；拒绝畸形 chunk、
+越界/截断/尾随字节与超大 fmt。坏夹具与 fuzz 语料新增 `valid_wav64_16b.w64` 及坏示例。
+
 其余候选（待排期）：
 
 | 项 | 许可证/路径 | 优先级理由 |
@@ -188,3 +195,4 @@ raw/native/DoP 直通仍仅 mono/stereo。严格只读层复用多 set 分组与
 | 2026-12-29 | P1 DSD-in-WavPack | 已完成 | 升级 `oxideav-wavpack` 0.0.7（MIT，新增 DSD 块解码）；`decode/wavpack.rs` 支持 DSD64–1024 单/双声道（`0x0E` stored/fast/high，逐块 CRC，PCM 经共享抽取到 176.4 kHz，raw/native/DoP 输出 MSB-first `DSD_U32_BE`，多声道 DSD 明确拒绝）；扫描识别 `.wv` DSD 并设置 `DSD`/bit clock/时长，`is_dsd` 覆盖 CUE；严格层 `audio_test/wavpack.rs` 复用 `slice_dsd_bits`，支持 FullFile/SeekSpan/quick 精确位跨度与 `DsdCompression::WavPack`，仍无 DSD 频域推断；新增 tracked `dsd64_tone.wv`/`dsd64_stored.wv`/`dsd512_stereo.wv`/`dsd64_mc4.wv`、坏夹具/语料、播放/扫描/严格层/UI 测试；文档同步 |
 | 2026-12-30 | P1 多声道 DSF/DSDIFF | 已完成 | DSF channel type 1–7 / 声道数校验与 DSDIFF CHNL 声道 ID 解析；多声道播放按声道顺序布局下混 stereo（`downmix_positions_to_stereo`），raw/native/DoP 仅 mono/stereo 并自动回退 PCM；严格层支持 DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道并校验 channel type/CHNL ID，仍无 DSD 频域推断；新增 tracked `dsd64_51.dsf`/`dsd64_51.dff`、坏夹具/语料、播放/扫描/严格层测试；文档同步 |
 | 2026-12-30 | P1 多声道 DSD-in-WavPack | 已完成 | 首成员 `0x0D` speaker mask 多声道 DSD set 逐成员 CRC 解码并下混 stereo，缺/部分 mask 播放拒绝，raw/native/DoP 仅 mono/stereo；严格层支持 DSD 1–8 声道逐声道位流/span/quick 与缺失 channel info 拒绝，仍无频域推断；新增 tracked `dsd64_51.wv`（由 tracked 5.1 DSF 生成）与坏夹具/语料、播放/扫描/严格层测试；文档同步 |
+| 2026-12-30 | P1 Wave64 严格只读层 | 已完成 | 新增 `ContainerKind::Wave64` 与严格 `parse_w64`（GUID 头/24B chunk/8B 对齐、声明大小/边界/重复/缺失/对齐校验）；复用 PCM/float/WAVE_FORMAT_EXTENSIBLE 逐声道解码与 span/quick；新增合成 PCM16/5.1 夹具测试、坏容器测试、fuzz 语料 `valid_wav64_16b.w64` 及坏种子、UI 文案/测试；文档同步 |

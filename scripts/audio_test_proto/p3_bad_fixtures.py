@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/ALAC/WAV/RF64/AIFF/WavPack/APE/lossy and DSD
+The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/lossy and DSD
 (DSF/DSDIFF/DST) cases from repository fixtures and synthetic audio without
 reading any user music. It writes a manifest with SHA-256 hashes and can copy
 a curated subset into the tracked libFuzzer corpus.
@@ -49,6 +49,31 @@ FATE_DST = ROOT / "fuzz/corpus/dff/fate-dst"
 PCM_GUID = bytes(
     [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
 )
+W64_RIFF_GUID = bytes(
+    [0x72, 0x69, 0x66, 0x66, 0x2E, 0x91, 0xCF, 0x11, 0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00]
+)
+W64_WAVE_GUID = bytes(
+    [0x77, 0x61, 0x76, 0x65, 0xF3, 0xAC, 0xD3, 0x11, 0x8C, 0xD1, 0x00, 0xC0, 0x4F, 0x8E, 0xDB, 0x8A]
+)
+W64_FMT_GUID = bytes(
+    [0x66, 0x6D, 0x74, 0x20, 0xF3, 0xAC, 0xD3, 0x11, 0x8C, 0xD1, 0x00, 0xC0, 0x4F, 0x8E, 0xDB, 0x8A]
+)
+W64_DATA_GUID = bytes(
+    [0x64, 0x61, 0x74, 0x61, 0xF3, 0xAC, 0xD3, 0x11, 0x8C, 0xD1, 0x00, 0xC0, 0x4F, 0x8E, 0xDB, 0x8A]
+)
+
+
+def wave64_file(chunks: list[tuple[bytes, bytes]]) -> bytes:
+    out = bytearray(W64_RIFF_GUID) + b"\0" * 8 + W64_WAVE_GUID
+    for guid, payload in chunks:
+        assert len(guid) == 16
+        out += guid
+        out += struct.pack("<Q", 24 + len(payload))
+        out += payload
+        while len(out) % 8:
+            out.append(0)
+    struct.pack_into("<Q", out, 16, len(out))
+    return bytes(out)
 
 
 def flac_audio_offset(data: bytes) -> int:
@@ -653,6 +678,67 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "odd-sized JUNK chunk with RIFF padding",
     )
 
+    w64_fmt = fmt_pcm(2, 48000, 16)
+    w64_data = pcm_bytes(2, 16)
+    w64 = wave64_file([(W64_FMT_GUID, w64_fmt), (W64_DATA_GUID, w64_data)])
+    cases["valid_wav64_16b.w64"] = (
+        w64,
+        "16-bit stereo 48 kHz valid Wave64",
+    )
+    cases["w64-truncated.w64"] = (w64[:30], "truncated Wave64 header")
+    bad_w64_wave = bytearray(w64)
+    bad_w64_wave[24:40] = b"\0" * 16
+    cases["w64-bad-wave-guid.w64"] = (
+        bytes(bad_w64_wave),
+        "Wave64 with a corrupted WAVE GUID",
+    )
+    past = bytearray(w64)
+    struct.pack_into("<Q", past, 16, len(w64) + 1)
+    cases["w64-size-past-file.w64"] = (
+        bytes(past),
+        "Wave64 declared file size exceeds the file",
+    )
+    trailing = bytearray(w64 + b"x")
+    cases["w64-trailing.w64"] = (
+        bytes(trailing),
+        "Wave64 with undeclared trailing byte",
+    )
+    small = bytearray(w64)
+    struct.pack_into("<Q", small, 40 + 16, 23)
+    cases["w64-small-chunk.w64"] = (
+        bytes(small),
+        "Wave64 chunk size smaller than its 24-byte header",
+    )
+    chunk_past = bytearray(w64)
+    struct.pack_into("<Q", chunk_past, 40 + 16, len(w64))
+    cases["w64-chunk-past-end.w64"] = (
+        bytes(chunk_past),
+        "Wave64 fmt chunk runs past the container",
+    )
+    cases["w64-duplicate-fmt.w64"] = (
+        wave64_file(
+            [
+                (W64_FMT_GUID, w64_fmt),
+                (W64_FMT_GUID, w64_fmt),
+                (W64_DATA_GUID, w64_data),
+            ]
+        ),
+        "Wave64 with duplicate fmt chunks",
+    )
+    cases["w64-missing-data.w64"] = (
+        wave64_file([(W64_FMT_GUID, w64_fmt)]),
+        "Wave64 without a data chunk",
+    )
+    cases["w64-unaligned-data.w64"] = (
+        wave64_file(
+            [
+                (W64_FMT_GUID, w64_fmt),
+                (W64_DATA_GUID, w64_data[:-1]),
+            ]
+        ),
+        "Wave64 data not aligned to block align",
+    )
+
     cases["valid_pcm32.wav"] = (
         riff_wave(
             [
@@ -1124,6 +1210,10 @@ CORPUS_SEEDS = [
     "valid_16b_mono.flac",
     "valid_96k_24b_stereo.flac",
     "valid_48k_16b_stereo.wav",
+    "valid_wav64_16b.w64",
+    "w64-truncated.w64",
+    "w64-chunk-past-end.w64",
+    "w64-duplicate-fmt.w64",
     "flac-corrupt-audio.flac",
     "flac-truncated.flac",
     "flac-zero-md5.flac",

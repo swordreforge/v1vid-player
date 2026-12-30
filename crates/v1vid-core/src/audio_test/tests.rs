@@ -181,6 +181,38 @@ fn build_rf64_wav(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
     out
 }
 
+const W64_RIFF_GUID_TEST: [u8; 16] = [
+    0x72, 0x69, 0x66, 0x66, 0x2e, 0x91, 0xcf, 0x11, 0xa5, 0xd6, 0x28, 0xdb, 0x04, 0xc1, 0x00, 0x00,
+];
+const W64_WAVE_GUID_TEST: [u8; 16] = [
+    0x77, 0x61, 0x76, 0x65, 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a,
+];
+const W64_FMT_GUID_TEST: [u8; 16] = [
+    0x66, 0x6d, 0x74, 0x20, 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a,
+];
+const W64_DATA_GUID_TEST: [u8; 16] = [
+    0x64, 0x61, 0x74, 0x61, 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a,
+];
+
+fn build_w64(chunks: &[([u8; 16], &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&W64_RIFF_GUID_TEST);
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(&W64_WAVE_GUID_TEST);
+    for (guid, payload) in chunks {
+        let chunk_size = 24u64 + payload.len() as u64;
+        out.extend_from_slice(guid);
+        out.extend_from_slice(&chunk_size.to_le_bytes());
+        out.extend_from_slice(payload);
+        while out.len() % 8 != 0 {
+            out.push(0);
+        }
+    }
+    let total = out.len() as u64;
+    out[16..24].copy_from_slice(&total.to_le_bytes());
+    out
+}
+
 fn extended80(rate: u32) -> [u8; 10] {
     let leading = 31 - rate.leading_zeros();
     let exponent = 16_383 + leading;
@@ -3807,6 +3839,145 @@ fn wav_pcm32_float_and_rf64_variants() {
     fs::write(&no_ds64, no_ds64_bytes).unwrap();
     assert_eq!(
         StrictReader::open(&no_ds64).unwrap_err().code(),
+        ErrorCode::InvalidMetadata
+    );
+}
+
+#[test]
+fn wave64_pcm_and_multichannel_probe_stream_and_span() {
+    let temp = TempDir::new("wave64");
+    let frames = 1000usize;
+    let left: Vec<i32> = (0..frames).map(|index| index as i32 * 19 - 9000).collect();
+    let right: Vec<i32> = (0..frames)
+        .map(|index| 11_000 - index as i32 * 13)
+        .collect();
+    let data = integer_bytes(&[left.clone(), right.clone()], 16, false);
+    let fmt = fmt_chunk(2, 48_000, 16);
+    let junk_guid = [b'J', b'U', b'N', b'K', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let bytes = build_w64(&[
+        (junk_guid, b"ignored metadata"),
+        (W64_FMT_GUID_TEST, &fmt),
+        (W64_DATA_GUID_TEST, &data),
+    ]);
+    let path = temp.path().join("pcm16.w64");
+    fs::write(&path, &bytes).unwrap();
+    let reader = StrictReader::open(&path).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::Wave64);
+    assert_eq!(probe.codec, CodecKind::PcmInteger);
+    assert_eq!(probe.sample_format, super::SampleFormat::Integer);
+    assert_eq!(probe.sample_rate, 48_000);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.bits_per_sample, 16);
+    assert_eq!(probe.total_frames, frames as u64);
+    assert!(probe.metadata_blocks.iter().any(|name| name == "fmt"));
+    assert!(probe.metadata_blocks.iter().any(|name| name == "data"));
+    assert!(probe.metadata_blocks.iter().any(|name| name == "JUNK"));
+    let (decoded, chunks) = read_all(reader).unwrap();
+    assert_eq!(decoded, vec![left.clone(), right.clone()]);
+    assert_eq!(
+        chunks,
+        frames.div_ceil(crate::audio_test::strict::DEFAULT_CHUNK_FRAMES)
+    );
+
+    let span_reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), Some((5, 15)), 128)
+            .unwrap();
+    let (span, _) = read_all(span_reader).unwrap();
+    assert_eq!(span[0], left[240..720]);
+    assert_eq!(span[1], right[240..720]);
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert_eq!(report.container, ContainerKind::Wave64);
+    let quick = super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+        .unwrap();
+    assert_eq!(quick.container, ContainerKind::Wave64);
+
+    // Wrap the tracked 5.1 WAVE_FORMAT_EXTENSIBLE fixture's fmt/data chunks.
+    let wav = fs::read(fixture_path("audio_test/wav_51_48k_24b.wav")).unwrap();
+    let data_pos = find_bytes(&wav, b"data", 0) + 8;
+    let data_len = u32::from_le_bytes(wav[data_pos - 4..data_pos].try_into().unwrap()) as usize;
+    let multi = build_w64(&[
+        (W64_FMT_GUID_TEST, &wav[20..60]),
+        (W64_DATA_GUID_TEST, &wav[data_pos..data_pos + data_len]),
+    ]);
+    let multi_path = temp.path().join("multi.w64");
+    fs::write(&multi_path, multi).unwrap();
+    let w64_reader = StrictReader::open(&multi_path).unwrap();
+    assert_eq!(w64_reader.probe().container, ContainerKind::Wave64);
+    assert_eq!(w64_reader.probe().channels, 6);
+    assert_eq!(w64_reader.probe().bits_per_sample, 24);
+    let (w64_decoded, _) = read_all(w64_reader).unwrap();
+    let (wav_decoded, _) =
+        read_all(StrictReader::open(&fixture_path("audio_test/wav_51_48k_24b.wav")).unwrap())
+            .unwrap();
+    assert_eq!(w64_decoded, wav_decoded);
+}
+
+#[test]
+fn wave64_rejects_malformed_containers() {
+    let temp = TempDir::new("wave64-bad");
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let open_error = |path: &Path| StrictReader::open(path).unwrap_err().code();
+    let data = integer_bytes(&[vec![1, 2, 3, 4], vec![5, 6, 7, 8]], 16, false);
+    let fmt = fmt_chunk(2, 48_000, 16);
+    let valid = build_w64(&[(W64_FMT_GUID_TEST, &fmt), (W64_DATA_GUID_TEST, &data)]);
+
+    assert_eq!(
+        open_error(&write("short.w64", &valid[..30])),
+        ErrorCode::Truncated
+    );
+    let mut bad_wave = valid.clone();
+    bad_wave[24..40].fill(0);
+    assert_eq!(
+        open_error(&write("bad-wave-guid.w64", &bad_wave)),
+        ErrorCode::UnsupportedContainer
+    );
+    let mut past = valid.clone();
+    past[16..24].copy_from_slice(&(valid.len() as u64 + 1).to_le_bytes());
+    assert_eq!(
+        open_error(&write("past-end.w64", &past)),
+        ErrorCode::Truncated
+    );
+    let mut trailing = valid.clone();
+    trailing[16..24].copy_from_slice(&(valid.len() as u64 - 1).to_le_bytes());
+    assert_eq!(
+        open_error(&write("trailing.w64", &trailing)),
+        ErrorCode::InvalidMetadata
+    );
+    let mut small_chunk = valid.clone();
+    small_chunk[40 + 16..40 + 24].copy_from_slice(&23u64.to_le_bytes());
+    assert_eq!(
+        open_error(&write("small-chunk.w64", &small_chunk)),
+        ErrorCode::InvalidMetadata
+    );
+    let mut chunk_past = valid.clone();
+    chunk_past[40 + 16..40 + 24].copy_from_slice(&(valid.len() as u64).to_le_bytes());
+    assert_eq!(
+        open_error(&write("chunk-past.w64", &chunk_past)),
+        ErrorCode::Truncated
+    );
+    let duplicate = build_w64(&[
+        (W64_FMT_GUID_TEST, &fmt),
+        (W64_FMT_GUID_TEST, &fmt),
+        (W64_DATA_GUID_TEST, &data),
+    ]);
+    assert_eq!(
+        open_error(&write("duplicate-fmt.w64", &duplicate)),
+        ErrorCode::InvalidMetadata
+    );
+    let missing_data = build_w64(&[(W64_FMT_GUID_TEST, &fmt)]);
+    assert_eq!(
+        open_error(&write("missing-data.w64", &missing_data)),
+        ErrorCode::InvalidMetadata
+    );
+    let misaligned = build_w64(&[(W64_FMT_GUID_TEST, &fmt), (W64_DATA_GUID_TEST, &data[..3])]);
+    assert_eq!(
+        open_error(&write("misaligned.w64", &misaligned)),
         ErrorCode::InvalidMetadata
     );
 }
