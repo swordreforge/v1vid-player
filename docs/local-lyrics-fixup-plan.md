@@ -18,6 +18,8 @@
 
 - 在工具页新增同级子页签「本地歌词补全」，作为**离线歌词缺失时的预案**。
 - 用户显式发起：只读盘点 → 选择曲目/语言/格式 → 后台逐首生成 → 保存到 v1vid 自己的本地歌词层。
+- **只处理已判定为人声的歌曲**：与人声/纯音乐分类系统（`track_vocal`）严格挂钩，
+  仅 `VocalClass::Vocal` 可进入盘点候选和生成任务；纯音乐和未判定/未知歌曲不运行本地补全。
 - 复用 `lyrics-lrc-rs` 的离线 ASR 管线（SCNet 人声分离 + whisper.cpp 转写 + wav2vec2 对齐），
   输出完整 LRC 或 TTML，**不实时流式输出、不写半截文件**。
 - 默认不碰音乐目录：生成结果先存 v1vid 数据目录，不改原有 sidecar/标签。
@@ -30,6 +32,8 @@
 - 不把 `realtime-lyrics-core` 作为 `v1vid` 的默认 Cargo 依赖，不把 OpenVINO/whisper.cpp/模型
   权重打进 v1vid 构建或发布包。
 - 不在扫描、启动、播放、在线歌词失败、无歌词轮询时自动触发；必须由用户点击开始。
+- 不自动运行人声/纯音乐分类：未分类或 `VocalClass::Unknown` 的歌曲必须先由用户通过现有
+  人声分类/人工分类工具判定为 `Vocal`，本地歌词补全不会代跑分类、不会把 `Unknown` 当人声。
 - 不生成翻译、不做歌词翻译对齐、不做在线歌词搜索替代；首版只生成单语言原文歌词。
 - 不自动覆盖已有 `.lrc`/`.ttml` sidecar、内嵌歌词或已有本地生成结果。
 - 第一阶段不写音乐目录；可选导出 sidecar 放到后续阶段，带计划/确认/日志/回滚。
@@ -106,15 +110,41 @@ lyrics-lrc-rs serve --format ttml --enhanced --language auto ...
 - 默认勾选：无本地歌词且无在线缓存的普通曲目；
 - 可选勾选：仅有在线缓存或已有本地生成结果的曲目（明确用户主动重跑）。
 
-### 3.2 首版跳过项
+### 3.2 与人声/纯音乐分类系统挂钩（只查人声）
+
+盘点、任务启动和 worker 逐首请求前都必须读取现有分类结果（`track_vocal`，使用与
+`lyrics_lookup` 相同的 `Db::vocal_class(path)` 规则，活动专辑引用继承 keeper 判决）：
+
+| 分类 | 处理 |
+|---|---|
+| `VocalClass::Vocal` | 唯一允许进入候选和生成任务的类别 |
+| `VocalClass::Instrumental` | 跳过，原因 `不是人声/纯音乐` |
+| `VocalClass::Unknown` / 无分类记录 | 跳过，原因 `未判定为人声（请先运行人声分析或人工分类）`；不自动代跑分类、不默认运行 |
+
+- 盘点结果带分类列；UI 仅对 `Vocal` 曲目启用勾选和「开始生成」，非人声/未判定行置灰并显示原因；
+  顶部可提示未判定数量，引导用户到「人工分类」/人声分析，但不自动跳转执行。
+- `library.lyrics_fix.start` 在服务端重新校验每个选中路径当前分类，不能信任 UI 传入状态；
+  非 `Vocal` 路径被拒绝或标为 `skipped_not_vocal`，不发给 worker。
+- 任务运行中每首开始前再次检查当前分类：若用户/人工改判为 `Instrumental`/`Unknown`，当前及
+  后续曲目按 `classification_changed` 跳过，不自动重新排队；之后重新判定为 `Vocal` 需用户重新
+  盘点/发起任务。
+- 本地歌词生成**只读分类，不写 `track_vocal`**：生成成功/失败/取消都不改变分类结果、不标
+  stale；现有“元数据改写/重扫不影响分类”的规则保持不变。
+- 分类只限制**生成入口**，不改变已存在歌词的显示规则：已有 sidecar/内嵌/本地生成/在线缓存
+  歌词仍按现有 `lyrics_lookup` 规则返回（纯音乐仍跳过在线请求但保留本地/缓存歌词），不会因为
+  之后改判纯音乐就隐藏用户已生成的本地歌词。
+- CUE 虚拟分轨即使每个 span 判定为 `Vocal`，首版仍因共享媒体问题跳过（见下）；
+  活动专辑引用只有在能安全映射到普通媒体路径且分类继承为 `Vocal` 时才进入后续设计评估，
+  首版直接跳过虚拟引用。
+
+### 3.3 首版跳过项
 
 - **CUE 虚拟分轨**：多个 span 共享同一媒体文件，生成器按整文件处理会产生整张专辑歌词，
   且 sidecar 归属整轨；首版盘点明确跳过并给出原因，不放默认列表。后续如支持，需按 span
   裁剪输入音频并保存到按虚拟路径索引的本地缓存，单独设计。
 - **活动专辑引用/虚拟路径**：沿用现有媒体路径规则；首版仅处理普通物理文件，虚拟引用跳过或
   由后续显式支持。
-- **已知纯音乐**（`VocalClass::Instrumental`）：默认跳过，避免 ASR 产生无意义文本；
-  用户手动明确选择时可提示风险后允许（第一版默认跳过、不可勾选更简单）。
+- **非人声/未判定曲目**：严格执行 3.2 的分类门禁（纯音乐与未知/未分类都不生成）。
 - 缺陷/失效路径：沿用曲库 `invalid_reference_error`/缺失文件检查，跳过并报告。
 - 同一媒体多个质量变体：按曲目路径独立看待（不清洗/不合并），但盘点可按标题提示重复组，
   避免用户无意对同一逻辑歌曲跑多份。
@@ -185,7 +215,8 @@ lyrics-lrc-rs serve --format ttml --enhanced --language auto ...
 
 建议新增 `crates/v1vid-core/src/lyrics_local/`（或 `lyrics_fix`，实现时统一命名）：
 
-- `inventory`：只读曲库盘点、来源判定、跳过原因、doctor 能力缓存；
+- `inventory`：只读曲库盘点、来源判定、**`Db::vocal_class` 分类门禁**、跳过原因、
+  doctor 能力缓存；
 - `runner`：外部 `lyrics-lrc-rs` 进程启动、JSONL 读写、取消/超时/协议校验、stderr 有界采集；
 - `store`：`data_dir/lyrics-local` 原子读写、校验、按路径 hash；
 - `job`：单飞后台任务、进度/计数/当前曲目/错误列表、取消、job_id 过期保护；
@@ -194,7 +225,9 @@ lyrics-lrc-rs serve --format ttml --enhanced --language auto ...
 任务模型与 `metadata`/`audio_test` 对齐：
 
 - 只允许一个本地歌词任务运行；
-- `start` 返回 `status`（job_id、状态、总数、完成/失败数、当前曲目、阶段、错误列表）；
+- `start` 服务端复核分类，只允许 `VocalClass::Vocal`，并返回 `status`（job_id、状态、总数、
+  完成/失败/跳过数、当前曲目、阶段、错误列表）；
+- worker 逐首发送请求前再次复核 `Db::vocal_class`，分类变化立即跳过且不写结果，不修改分类；
 - `cancel` 置取消标记并终止 worker；
 - 状态查询带 job_id，旧 job 的轮询结果不得覆盖新状态；
 - operation gate 互斥；停止播放要求；不自动触发；
@@ -230,7 +263,8 @@ v1vid ctl lyrics-fix cancel
 - 进入不自动盘点/启动；可手动「盘点缺失」；
 - 顶部显示外部工具状态：`lyrics-lrc-rs` 是否找到、`doctor` 结果、模型/OpenVINO 是否就绪；
   不可用时明确显示原因，不显示空失败；
-- 列表显示曲目、已有歌词来源、跳过原因、已生成时间、选择框；
+- 列表显示曲目、人声分类、已有歌词来源、跳过原因、已生成时间、选择框；
+  只有 `Vocal` 行可勾选，`Instrumental`/`Unknown`/无分类行置灰并提示原因；
 - 选项：语言（auto/zh/en/ja）、输出格式（TTML 词级默认 / 增强 LRC 可选）；
 - 按钮：开始生成（需要停止播放）、取消、刷新状态；
 - 生成中显示当前曲目、完成/失败计数、耗时统计、错误摘要；
@@ -247,14 +281,15 @@ v1vid ctl lyrics-fix cancel
 
 ### 阶段 1：核心盘点、缓存存储与 worker
 
-- `lyrics_local` store/inventory/runner；
-- `data_dir/lyrics-local` 读写与查找优先级接入 `lyrics_lookup`；
+- `lyrics_local` store/inventory/runner，inventory 接入 `Db::vocal_class` 只取 `Vocal`；
+- `data_dir/lyrics-local` 读写与查找优先级接入 `lyrics_lookup`（不改变现有分类跳过在线规则）；
 - fake worker 测试（无需模型）：JSONL 请求/响应、错误、空结果、挂起取消、协议错配、超限行；
 - CLI/只读盘点；不接 UI。
 
 ### 阶段 2：IPC/任务与工具页
 
 - 单飞 job/operation gate/停止播放/取消/旧 job 保护；
+- `start` 与逐首请求前分类复核、`skipped_not_vocal`/`classification_changed` 状态；
 - `library.lyrics_fix.*` + `ctl` + `ToolsTab::Lyrics` UI；
 - 当前曲目歌词刷新；
 - 真命令手动验证（用本机已编译 `lyrics-lrc-rs`，不跑真实曲库批量写入；仅临时合成/单曲样本）。
@@ -276,11 +311,14 @@ v1vid ctl lyrics-fix cancel
 
 ### 自动化（无模型）
 
-- 单元测试：inventory 跳过 CUE/参考/纯音乐/已有本地歌词的逻辑；缓存 key/版本/损坏忽略；
-  path hash 与 JSON 圆整；lookup 优先级（sidecar > embedded > local generated > online cache）。
+- 单元测试：inventory 仅接纳 `VocalClass::Vocal`，跳过 CUE/参考/纯音乐/`Unknown`/无分类/
+  已有本地歌词的逻辑；活动专辑引用继承 keeper 分类；缓存 key/版本/损坏忽略；
+  path hash 与 JSON 圆整；lookup 优先级（sidecar > embedded > local generated > online cache）
+  且本地生成/已有歌词显示不受分类改判影响；生成不写 `track_vocal`。
 - fake worker 脚本/测试替身：按 JSONL 返回固定 TTML/LRC、错误、空结果、延迟后取消、
   非 JSON/超长行/错误 id；验证请求字段 `write:false`、无 shell 拼接、stderr 有界。
-- job 测试：单飞、旧 job 状态过期、取消回收进程、operation gate/停止播放拒绝。
+- job 测试：单飞、旧 job 状态过期、取消回收进程、operation gate/停止播放拒绝；
+  `start` 拒绝非 Vocal、任务中改判分类后跳过且不发送 worker 请求、分类不变。
 - UI/service 测试：旧 daemon 降级、doctor 不可用、进度/失败/取消状态、完成刷新。
 - CLI 测试：inventory/start/status/cancel 输出与错误码。
 
@@ -291,7 +329,8 @@ v1vid ctl lyrics-fix cancel
   - 生成的 `data_dir/lyrics-local/<hash>.json` 能被 `lyrics_lookup` 命中并显示；
   - 主窗口/浮层/舞台（TTML 词级）正常显示；
   - 取消后 worker 进程无残留。
-- 真实曲库：先只跑 inventory；生成仅由用户明确选择曲目并在确认后执行，不自动全库跑。
+- 真实曲库：先只跑 inventory；确认只列出 `Vocal` 候选；生成仅由用户明确选择曲目并在确认后执行，
+  不自动全库跑、不自动分类。
 
 ## 8. 风险与边界
 
@@ -306,5 +345,8 @@ v1vid ctl lyrics-fix cancel
   SCNet/MUSDB18 训练数据残余风险需在用户自行准备模型时说明；后续若考虑打包外部二进制，
   需按该项目的 `THIRD_PARTY_NOTICES.md`/`licenses/` 重新审计。
 - **CUE/虚拟引用**：首版明确跳过，不生成错误归属的 sidecar/缓存；后续单独设计 span 裁切与归属。
+- **分类依赖**：本地补全只服务 `VocalClass::Vocal` 歌曲；未分类/`Unknown` 不会自动进入，
+  需用户先使用现有分类工具。分类状态读取失败时按“未判定/不可生成”处理并报错，不默认放行。
+  分类改判与 lyrics 查询互不影响：新生成受门禁限制，已有本地歌词仍按本地来源显示。
 - **离线语义**：此工具是本地缺失歌词的预案，不改变在线歌词源优先级，也不改变纯音乐跳过在线
   请求的现有规则。

@@ -500,7 +500,9 @@
   then zh→en→ja→ko, skipping the primary language) under the original; the stage accepts
   a `translation` text bind. Local lyric completion through the external `lyrics-lrc-rs`
   command is documented as a contingency plan in `docs/local-lyrics-fixup-plan.md`
-  (not yet implemented in Tools).
+  (not yet implemented in Tools); it is expected to gate inventory/start/worker on the
+  existing vocal classification (`track_vocal`, only `VocalClass::Vocal`; unknown and
+  instrumental tracks are not generated).
 - TTML/AMLL sidecars (`.ttml` preferred over `.lrc`): `hh:mm:ss.mmm`/offset timings,
   timed word spans (fed into `LyricLine.words`), `ttm:role="x-translation"` inline
   translations with `xml:lang`, separate translation `<p>` elements; `x-bg` and `x-roman`
