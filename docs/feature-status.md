@@ -507,9 +507,12 @@
   tag or a non-translation description picks the primary track and the others are
   aligned as translations. Locale preference format: `zh`, `ja`, `ko`, `en`, other.
 - Online lyric lookup via `api.vkeys.cn` with title/artist/album matching and a
-  local cache; after that, AMLL Hub (`GET /v1/lyrics/search` + `/v1/lyrics/get`,
-  public TTML API, 10 s timeout, artist-filter then title-only fallback) is tried as
-  a second built-in source and parsed as TTML (word timing + `x-translation`
+  local cache; after that, AMLL Hub (`GET /v1/lyrics/search`, 10 s timeout,
+  artist-filter then title-only fallback) is tried as a second built-in source.
+  Search metadata supplies platform IDs; the stable TTML is fetched directly from
+  the public [AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db) raw repository
+  (`ncm-lyrics`/`qq-lyrics`/`am-lyrics`/`spotify-lyrics/{id}.ttml`, NCM first), with
+  Hub `/v1/lyrics/get` as fallback, then parsed as TTML (word timing + `x-translation`
   multilingual lines), before the optional Meting fallback. The desktop lyric overlay can sit on the `overlay` or
   `background` layer (`ctl lyrics overlay|background`). Tracks classified as
   instrumental (including active album references inheriting the keeper verdict)
