@@ -479,7 +479,7 @@ cargo build
 - PCM 重采样已换 rubato；DSD→PCM 路径的最后一级仍是线性 176.4→48k
 - 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
-- 歌词本地支持 LRC / TTML(AMLL) / 内嵌多语言 USLT 标签；在线来源只有 vkeys（QQ 音乐），未接网易云/酷狗远程 TTML；逐字 `yrc` 已能取到但暂未渲染
+- 歌词本地支持 LRC / TTML(AMLL) / 内嵌多语言 USLT 标签；在线来源为 vkeys（QQ 音乐）→ AMLL Hub（公共 TTML API）→ 可选 Meting，未接网易云/酷狗；逐字 `yrc` 已能取到但暂未渲染
 - WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（hybrid 明确拒绝，不按有损播放）；WavPack 内 DSD 支持 DSD64–1024 单/双声道与多声道（0x0D mask 下混 stereo；raw/native/DoP 仅单/双声道）
 - `fixed48` 仍是默认：24/192 的 WavPack、44.1 kHz 的 APE 都被 rubato 重采样；要用原生频率需手动切到 `follow`/`bitperfect`（设置页或 `ctl quality`）
 - `follow`/`bitperfect` 的频率切换是系统级的：graph 换频会把其他应用的流一起重采样，切换瞬间有一次短暂中断；不支持该频率的 sink 会回落并在本进程重采样
@@ -507,7 +507,7 @@ cargo build
 
 ## 7. 下一步候选
 
-1. 歌词格式：QRC 逐字、远程 TTML/更多在线源（TTML 本地解析与多语言 USLT 已支持）
+1. 歌词格式：QRC 逐字、更多在线源（本地 TTML、多语言 USLT 与 AMLL Hub 远程 TTML 已支持）
 2. 音质：R128 LRA/True Peak；EQ 高级模式 `View::Eq`（M3，方案见 `docs/eq-plan.md`）；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：歌单重命名/拖动排序、FTS5/拼音搜索、增量扫描；AAC seek/gapless 回归
 4. 输出：per-app pinned、断线自动续播策略（当前只切回设备）、native DSD 输出切换
@@ -807,3 +807,4 @@ cargo build
 | 2026-12-30 | DSD 滤波性能优化：`decode/dsd/filter.rs` 将 4 阶 CIC 的整组 `factor` 位（8/16/32）改为 `push_group` 仿射展开 + 按字节预计算 `B0..B3` 表（4/8/16 KiB），保留逐 bit `push` 作为 phase 未对齐/尾字节回退；`Stage` 固定 ×2 抽取改为 `skip_next` 布尔相位，`ChannelFilter::decimate` 增加单 stage 快路径并缓存 `decimation`。新增随机字节 512 组逐 bit 等价测试（积分器/comb/phase/输出 bits）及跨块边界/尾字节一致性测试；`decode::dsd::` 全过。测试 profile `dsd_realtime_factor` 单声道 1s：DSD512 约 22 ms→11–13 ms，DSD64 约 7 ms→5–6 ms（短测有波动）；perf 显示剩余主要开销为 255-tap `dot_avx2`。验证：core 760 通过/16 ignored，fmt/clippy `-D warnings`、Windows 交叉 check 通过；未跑 release 基准/真实曲库 |
 | 2026-12-30 | 歌词多语言分组与翻译鲁棒合并：新增 `lyrics/translation.rs`（`LyricLanguage` 脚本检测、`LyricTranslation`/来源、`DEFAULT_TRANSLATION_PREFERENCE`、`translation_text` 选择助手、`parse_translation_rows`、按顺序+500ms 容差 DP/贪心对齐）；`parse_lrc` 将同时间戳连续行归组（优先增强 LRC 词时间行，否则首个非空行），其余行作为译文（支持中英日三语多条），消除 0 时长覆盖；`LyricLine` 新增 `translations`/`language` 并保留旧 `translation` 兼容旧缓存；`load_for_track` 支持 `.zh/.en/.ja/.ko/.trans/.tlyric` 等语言 sidecar 合并、无主轨单语言文件与旧编码解码；在线 `trans` 改用同一对齐合并；主窗口/歌词浮层/lite 改用 `translation_text`；舞台 `TextBind` 新增 `translation` 并更新场景文档。新增同时间戳分组/词时间优先/三语/去重/偏移与重复副歌对齐/跳过 `//`/翻译轨 offset/语言检测/首选语言跳过原文/多语言 sidecar/单语言 sidecar 测试；core 772 通过/16 ignored，UI lib 495 通过/2 ignored，lite 15 通过；fmt/clippy `-D warnings`/rustdoc/Windows 交叉 check 已验；未跑真实曲库/release 基准 |
 | 2026-12-30 | 歌词 TTML/AMLL 多语言与内嵌多 USLT：新增 `lyrics/ttml.rs`（roxmltree 0.20，已存在于依赖图；支持 `tt` 根校验、有界大小、`hh:mm:ss.mmm`/`mm:ss.mmm`/`ms/s/m/h` 时间、`begin/end/dur`、定时 span 词级时间写入 `words`、`ttm:role="x-translation"` 内联翻译 + `xml:lang`、独立翻译 `<p>` 对齐、跳过 `x-bg`/`x-roman`、剥离 XML 缩进空白并对齐 CJK/Latin 空格）；新增 `lyrics/embedded.rs`（lofty `get_items` 读取多 `USLT` 帧 `lang`+`description` 及 Vorbis/MP4 `Lyrics`/`UnsyncLyrics`，`language` 标签/描述选择主轨，其余按顺序+500ms 容差合并为翻译，支持嵌入 TTML 自动识别）；`load_for_track` 支持 `.ttml` 优先于 `.lrc`、`.ttml` 语言 sidecar 合并、TTML 内容自动识别；翻译偏好改为 `system_translation_preference()`（sys-locale，系统语言优先，再 zh→en→ja→ko），主窗口/浮层/lite 接入；新增 `ttml` fuzz 目标与语料；补充 TTML 词时间/翻译/独立翻译 p/时间解析/畸形拒绝、多 USLT（含真实 MP3 标签写入回读）、TTML sidecar、系统 locale 偏好测试；core 781 通过/16 ignored，UI lib 495 通过/2 ignored，lite 15 通过；fmt/clippy `-D warnings`/rustdoc/Windows 交叉 check、third-party check、fuzz `ttml` check、cargo machete、cargo deny check 均通过；未跑真实曲库/release 基准 |
+| 2026-12-30 | 在线歌词新增 AMLL Hub TTML 回退源：`core/src/amll.rs` 通过公共只读 `/v1/lyrics/search`（`musicName` + 可选 `artistName`，0 结果时退回仅 `musicName`；`pageSize=10`）与 `/v1/lyrics/get?id=`（10s 超时，解析 `data.lyrics`/`data.format`），按标题+歌手 → 标题+专辑 → 仅标题归一化匹配，TTML 走 `parse_ttml`（词级时间 + `x-translation` 多语言行），非 TTML 文本回退 `parse_lrc`；`lyrics_lookup` 顺序改为 vkeys → AMLL Hub → 可选 Meting，沿用 `OnlineLyric` 与磁盘缓存。用真实公共接口手工验证 2 首 TTML（晴天 62 行/494 词、吉祥话 96 行/848 词/2 条翻译）解析成功；新增 5 个单元测试（匹配优先级/退避拒绝/响应解析/错误响应），core 786 通过/16 ignored；fmt/clippy `-D warnings`/rustdoc/Windows 交叉 check/third-party check/fuzz `ttml` check/cargo machete/cargo deny check 已验；未跑真实曲库/release 基准 |

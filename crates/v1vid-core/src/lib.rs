@@ -1,6 +1,7 @@
 pub mod album;
 #[cfg(target_os = "linux")]
 mod alsa_log;
+pub mod amll;
 pub mod analysis;
 pub mod api;
 pub mod audio_test;

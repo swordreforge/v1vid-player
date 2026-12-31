@@ -267,9 +267,10 @@ fn put(slots: &Slots, path: Arc<str>, slot: Slot) {
 
 /// Online source for one track. Only ever runs on the worker thread.
 ///
-/// The built-in source is asked first and the Meting fallback only after it
-/// comes back empty, so the better-indexed source keeps priority and the extra
-/// request is spent only on tracks it cannot serve.
+/// The built-in sources (vkeys, then AMLL Hub TTML) are asked first and the
+/// Meting fallback only after both come back empty, so the better-indexed
+/// source keeps priority and the extra request is spent only on tracks it
+/// cannot serve.
 fn fetch_online(db: &Db, config: &Mutex<Config>, path: &str) -> Option<LyricDoc> {
     let mut track = db.get_track_by_path(path).ok().flatten()?;
     if track.invalid_reference_error().is_some() {
@@ -296,6 +297,22 @@ fn fetch_online(db: &Db, config: &Mutex<Config>, path: &str) -> Option<LyricDoc>
         Ok(None) => {}
         Err(error) => {
             tracing::warn!("online lyrics for {}: {error}", track.path);
+        }
+    }
+
+    match crate::amll::fetch_for_track(&track) {
+        Ok(Some(online)) => {
+            tracing::info!(
+                "amll hub lyrics: {} - {} ({:?})",
+                online.artist,
+                online.title,
+                online.quality
+            );
+            return cache_lyrics(path, online.doc);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!("amll hub lyrics for {}: {error}", track.path);
         }
     }
 
