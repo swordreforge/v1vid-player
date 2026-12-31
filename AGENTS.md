@@ -42,6 +42,7 @@ The workspace has five crates:
     @docs/testing.md, @docs/code-audit-2026-12.md,
     @docs/code-quality-audit-2026-12-26.md, @docs/headless-capture.md,
     @docs/vocal-classification-plan.md, @docs/metadata-completion-plan.md,
+    @docs/local-lyrics-fixup-plan.md,
     @docs/metadata-completion-impl-plan.md, @docs/library-slimming-plan.md,
     @docs/library-slim-album-references-plan.md,
     @docs/library-slim-album-references-impl-plan.md, @docs/organize-path-audit-2026-12.md,

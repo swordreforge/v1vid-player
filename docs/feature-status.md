@@ -498,7 +498,9 @@
   script language and source; the legacy single `translation` field remains for old
   caches and clients. UI/overlay/lite show one selected translation (system locale first,
   then zh→en→ja→ko, skipping the primary language) under the original; the stage accepts
-  a `translation` text bind.
+  a `translation` text bind. Local lyric completion through the external `lyrics-lrc-rs`
+  command is documented as a contingency plan in `docs/local-lyrics-fixup-plan.md`
+  (not yet implemented in Tools).
 - TTML/AMLL sidecars (`.ttml` preferred over `.lrc`): `hh:mm:ss.mmm`/offset timings,
   timed word spans (fed into `LyricLine.words`), `ttm:role="x-translation"` inline
   translations with `xml:lang`, separate translation `<p>` elements; `x-bg` and `x-roman`
